@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Workspace do
   """
 
   require Logger
-  alias SymphonyElixir.{Config, PathSafety, SSH}
+  alias SymphonyElixir.{Config, PathSafety, SourceRepo, SSH}
 
   @remote_workspace_marker "__SYMPHONY_WORKSPACE__"
 
@@ -296,21 +296,27 @@ defmodule SymphonyElixir.Workspace do
 
     Logger.info("Running workspace hook hook=#{hook_name} #{issue_log_context(issue_context)} workspace=#{workspace} worker_host=local")
 
-    task =
-      Task.async(fn ->
-        System.cmd("sh", ["-lc", command], cd: workspace, stderr_to_stdout: true)
-      end)
+    case hook_env(issue_context) do
+      {:ok, env} ->
+        task =
+          Task.async(fn ->
+            System.cmd("sh", ["-lc", command], cd: workspace, stderr_to_stdout: true, env: env)
+          end)
 
-    case Task.yield(task, timeout_ms) do
-      {:ok, cmd_result} ->
-        handle_hook_command_result(cmd_result, workspace, issue_context, hook_name)
+        case Task.yield(task, timeout_ms) do
+          {:ok, cmd_result} ->
+            handle_hook_command_result(cmd_result, workspace, issue_context, hook_name)
 
-      nil ->
-        Task.shutdown(task, :brutal_kill)
+          nil ->
+            Task.shutdown(task, :brutal_kill)
 
-        Logger.warning("Workspace hook timed out hook=#{hook_name} #{issue_log_context(issue_context)} workspace=#{workspace} worker_host=local timeout_ms=#{timeout_ms}")
+            Logger.warning("Workspace hook timed out hook=#{hook_name} #{issue_log_context(issue_context)} workspace=#{workspace} worker_host=local timeout_ms=#{timeout_ms}")
 
-        {:error, {:workspace_hook_timeout, hook_name, timeout_ms}}
+            {:error, {:workspace_hook_timeout, hook_name, timeout_ms}}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -319,15 +325,17 @@ defmodule SymphonyElixir.Workspace do
 
     Logger.info("Running workspace hook hook=#{hook_name} #{issue_log_context(issue_context)} workspace=#{workspace} worker_host=#{worker_host}")
 
-    case run_remote_command(worker_host, "cd #{shell_escape(workspace)} && #{command}", timeout_ms) do
-      {:ok, cmd_result} ->
-        handle_hook_command_result(cmd_result, workspace, issue_context, hook_name)
+    with {:ok, env_script} <- remote_hook_env_script(issue_context) do
+      case run_remote_command(worker_host, "cd #{shell_escape(workspace)} && #{env_script}\n#{command}", timeout_ms) do
+        {:ok, cmd_result} ->
+          handle_hook_command_result(cmd_result, workspace, issue_context, hook_name)
 
-      {:error, {:workspace_hook_timeout, ^hook_name, _timeout_ms} = reason} ->
-        {:error, reason}
+        {:error, {:workspace_hook_timeout, ^hook_name, _timeout_ms} = reason} ->
+          {:error, reason}
 
-      {:error, reason} ->
-        {:error, reason}
+        {:error, reason} ->
+          {:error, reason}
+      end
     end
   end
 
@@ -453,27 +461,56 @@ defmodule SymphonyElixir.Workspace do
     "'" <> String.replace(value, "'", "'\"'\"'") <> "'"
   end
 
+  defp hook_env(issue_context) do
+    with {:ok, source_repo} <- SourceRepo.resolve(issue_context[:issue]) do
+      env =
+        [
+          {"SYMPHONY_ISSUE_ID", to_string(issue_context.issue_id || "")},
+          {"SYMPHONY_ISSUE_IDENTIFIER", to_string(issue_context.issue_identifier || "")}
+        ]
+
+      {:ok, maybe_put_env(env, "SYMPHONY_SOURCE_REPO_RESOLVED", source_repo)}
+    end
+  end
+
+  defp remote_hook_env_script(issue_context) do
+    with {:ok, env} <- hook_env(issue_context) do
+      script =
+        env
+        |> Enum.map(fn {name, value} -> "export #{name}=#{shell_escape(value)}" end)
+        |> Enum.join("\n")
+
+      {:ok, script}
+    end
+  end
+
+  defp maybe_put_env(env, _name, nil), do: env
+  defp maybe_put_env(env, name, value) when is_binary(value), do: [{name, value} | env]
+
   defp worker_host_for_log(nil), do: "local"
   defp worker_host_for_log(worker_host), do: worker_host
 
-  defp issue_context(%{id: issue_id, identifier: identifier}) do
+  defp issue_context(%{id: issue_id, identifier: identifier} = issue) do
     %{
       issue_id: issue_id,
-      issue_identifier: identifier || "issue"
+      issue_identifier: identifier || "issue",
+      issue: issue
     }
   end
 
   defp issue_context(identifier) when is_binary(identifier) do
     %{
       issue_id: nil,
-      issue_identifier: identifier
+      issue_identifier: identifier,
+      issue: nil
     }
   end
 
   defp issue_context(_identifier) do
     %{
       issue_id: nil,
-      issue_identifier: "issue"
+      issue_identifier: "issue",
+      issue: nil
     }
   end
 

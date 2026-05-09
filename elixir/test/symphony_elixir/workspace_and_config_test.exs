@@ -16,15 +16,10 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
       template_repo = Path.join(test_root, "source")
       workspace_root = Path.join(test_root, "workspaces")
 
-      File.mkdir_p!(template_repo)
-      File.mkdir_p!(Path.join(template_repo, "keep"))
-      File.write!(Path.join([template_repo, "keep", "file.txt"]), "keep me")
-      File.write!(Path.join(template_repo, "README.md"), "hook clone\n")
-      System.cmd("git", ["-C", template_repo, "init", "-b", "main"])
-      System.cmd("git", ["-C", template_repo, "config", "user.name", "Test User"])
-      System.cmd("git", ["-C", template_repo, "config", "user.email", "test@example.com"])
-      System.cmd("git", ["-C", template_repo, "add", "README.md", "keep/file.txt"])
-      System.cmd("git", ["-C", template_repo, "commit", "-m", "initial"])
+      create_git_repo!(template_repo, %{
+        "README.md" => "hook clone\n",
+        "keep/file.txt" => "keep me"
+      })
 
       write_workflow_file!(Workflow.workflow_file_path(),
         workspace_root: workspace_root,
@@ -630,6 +625,116 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
     after
       File.rm_rf(test_root)
     end
+  end
+
+  test "workspace after_create hook receives issue-specific source repo from configured project map" do
+    test_root =
+      Path.join(
+        System.tmp_dir!(),
+        "symphony-elixir-workspace-source-repo-#{System.unique_integer([:positive])}"
+      )
+
+    try do
+      workspace_root = Path.join(test_root, "workspaces")
+      default_repo = create_git_repo!(Path.join(test_root, "default_repo"))
+      project_repo = create_git_repo!(Path.join(test_root, "project_repo"))
+
+      File.mkdir_p!(workspace_root)
+
+      write_workflow_file!(Workflow.workflow_file_path(),
+        workspace_root: workspace_root,
+        workspace_source_repo: default_repo,
+        workspace_source_repos: %{"my_app" => project_repo},
+        hook_after_create: "printf '%s' \"$SYMPHONY_SOURCE_REPO_RESOLVED\" > source_repo.txt"
+      )
+
+      issue = %Issue{
+        id: "issue-source-repo",
+        identifier: "MT-SOURCE",
+        description: "source_repo: my_app"
+      }
+
+      assert {:ok, workspace} = Workspace.create_for_issue(issue)
+      assert File.read!(Path.join(workspace, "source_repo.txt")) == project_repo
+    after
+      File.rm_rf(test_root)
+    end
+  end
+
+  test "workspace after_create hook falls back to configured default source repo" do
+    test_root =
+      Path.join(
+        System.tmp_dir!(),
+        "symphony-elixir-workspace-default-source-repo-#{System.unique_integer([:positive])}"
+      )
+
+    try do
+      workspace_root = Path.join(test_root, "workspaces")
+      default_repo = create_git_repo!(Path.join(test_root, "default_repo"))
+
+      File.mkdir_p!(workspace_root)
+
+      write_workflow_file!(Workflow.workflow_file_path(),
+        workspace_root: workspace_root,
+        workspace_source_repo: default_repo,
+        hook_after_create: "printf '%s' \"${SYMPHONY_SOURCE_REPO_RESOLVED:-}\" > source_repo.txt"
+      )
+
+      assert {:ok, workspace} = Workspace.create_for_issue("MT-DEFAULT-SOURCE")
+      assert File.read!(Path.join(workspace, "source_repo.txt")) == default_repo
+    after
+      File.rm_rf(test_root)
+    end
+  end
+
+  test "workspace creation rejects unknown issue source repo names" do
+    test_root =
+      Path.join(
+        System.tmp_dir!(),
+        "symphony-elixir-workspace-unknown-source-repo-#{System.unique_integer([:positive])}"
+      )
+
+    try do
+      workspace_root = Path.join(test_root, "workspaces")
+      default_repo = create_git_repo!(Path.join(test_root, "default_repo"))
+
+      File.mkdir_p!(workspace_root)
+
+      write_workflow_file!(Workflow.workflow_file_path(),
+        workspace_root: workspace_root,
+        workspace_source_repo: default_repo,
+        workspace_source_repos: %{"known" => default_repo},
+        hook_after_create: "printf '%s' \"$SYMPHONY_SOURCE_REPO_RESOLVED\" > source_repo.txt"
+      )
+
+      issue = %Issue{
+        id: "issue-unknown-source-repo",
+        identifier: "MT-UNKNOWN-SOURCE",
+        description: "source_repo: missing"
+      }
+
+      assert {:error, {:unknown_source_repo, "missing"}} = Workspace.create_for_issue(issue)
+    after
+      File.rm_rf(test_root)
+    end
+  end
+
+  test "source repo directive can be extracted from labels and html descriptions" do
+    label_issue = %Issue{
+      id: "issue-label-source-repo",
+      identifier: "MT-LABEL-SOURCE",
+      description: "source_repo: ignored",
+      labels: ["source_repo: label_project"]
+    }
+
+    html_issue = %Issue{
+      id: "issue-html-source-repo",
+      identifier: "MT-HTML-SOURCE",
+      description: "<p>项目目录：`html_project`</p>"
+    }
+
+    assert SymphonyElixir.SourceRepo.requested_source_repo_for_test(label_issue) == "label_project"
+    assert SymphonyElixir.SourceRepo.requested_source_repo_for_test(html_issue) == "html_project"
   end
 
   test "workspace remove continues when before_remove hook fails" do
@@ -1302,5 +1407,23 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
     after
       File.rm_rf(test_root)
     end
+  end
+
+  defp create_git_repo!(path, files \\ %{"README.md" => "test repo\n"}) do
+    File.mkdir_p!(path)
+
+    Enum.each(files, fn {relative_path, content} ->
+      file_path = Path.join(path, relative_path)
+      File.mkdir_p!(Path.dirname(file_path))
+      File.write!(file_path, content)
+    end)
+
+    System.cmd("git", ["-C", path, "init", "-b", "main"])
+    System.cmd("git", ["-C", path, "config", "user.name", "Test User"])
+    System.cmd("git", ["-C", path, "config", "user.email", "test@example.com"])
+    System.cmd("git", ["-C", path, "add", "."])
+    System.cmd("git", ["-C", path, "commit", "-m", "initial"])
+
+    path
   end
 end

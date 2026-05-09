@@ -86,6 +86,66 @@ defmodule SymphonyElixir.CoreTest do
 
     write_workflow_file!(Workflow.workflow_file_path(), tracker_kind: "123")
     assert {:error, {:unsupported_tracker_kind, "123"}} = Config.validate!()
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "plane",
+      tracker_api_token: nil,
+      tracker_project_slug: nil,
+      tracker_workspace_slug: nil,
+      tracker_project_id: nil
+    )
+
+    assert {:error, :missing_plane_api_token} = Config.validate!()
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "plane",
+      tracker_api_token: "plane-token",
+      tracker_workspace_slug: nil,
+      tracker_project_id: nil
+    )
+
+    assert {:error, :missing_plane_workspace_slug} = Config.validate!()
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "plane",
+      tracker_api_token: "plane-token",
+      tracker_workspace_slug: "workspace",
+      tracker_project_id: nil
+    )
+
+    assert {:error, :missing_plane_project_id} = Config.validate!()
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "plane",
+      tracker_api_token: "plane-token",
+      tracker_workspace_slug: "workspace",
+      tracker_project_id: "project-id"
+    )
+
+    assert :ok = Config.validate!()
+  end
+
+  test "plane api token resolves from PLANE_API_KEY env var" do
+    previous_plane_api_key = System.get_env("PLANE_API_KEY")
+    env_api_key = "test-plane-api-key"
+
+    on_exit(fn -> restore_env("PLANE_API_KEY", previous_plane_api_key) end)
+    System.put_env("PLANE_API_KEY", env_api_key)
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "plane",
+      tracker_endpoint: "http://localhost:8082",
+      tracker_api_token: nil,
+      tracker_project_slug: nil,
+      tracker_workspace_slug: "workspace",
+      tracker_project_id: "project-id",
+      codex_command: "/bin/sh app-server"
+    )
+
+    assert Config.settings!().tracker.api_key == env_api_key
+    assert Config.settings!().tracker.workspace_slug == "workspace"
+    assert Config.settings!().tracker.project_id == "project-id"
+    assert :ok = Config.validate!()
   end
 
   test "current WORKFLOW.md file is valid and complete" do
@@ -543,6 +603,7 @@ defmodule SymphonyElixir.CoreTest do
       |> Map.put(:retry_attempts, %{})
     end)
 
+    sent_at_ms = System.monotonic_time(:millisecond)
     send(pid, {:DOWN, ref, :process, self(), :normal})
     Process.sleep(50)
     state = :sys.get_state(pid)
@@ -551,7 +612,7 @@ defmodule SymphonyElixir.CoreTest do
     assert MapSet.member?(state.completed, issue_id)
     assert %{attempt: 1, due_at_ms: due_at_ms} = state.retry_attempts[issue_id]
     assert is_integer(due_at_ms)
-    assert_due_in_range(due_at_ms, 500, 1_100)
+    assert_due_after(sent_at_ms, due_at_ms, 1_000, 2_000)
   end
 
   test "abnormal worker exit increments retry attempt progressively" do
@@ -584,6 +645,7 @@ defmodule SymphonyElixir.CoreTest do
       |> Map.put(:retry_attempts, %{})
     end)
 
+    sent_at_ms = System.monotonic_time(:millisecond)
     send(pid, {:DOWN, ref, :process, self(), :boom})
     Process.sleep(50)
     state = :sys.get_state(pid)
@@ -591,7 +653,7 @@ defmodule SymphonyElixir.CoreTest do
     assert %{attempt: 3, due_at_ms: due_at_ms, identifier: "MT-559", error: "agent exited: :boom"} =
              state.retry_attempts[issue_id]
 
-    assert_due_in_range(due_at_ms, 39_500, 40_500)
+    assert_due_after(sent_at_ms, due_at_ms, 40_000, 41_000)
   end
 
   test "first abnormal worker exit waits before retrying" do
@@ -755,6 +817,13 @@ defmodule SymphonyElixir.CoreTest do
 
     assert remaining_ms >= min_remaining_ms
     assert remaining_ms <= max_remaining_ms
+  end
+
+  defp assert_due_after(sent_at_ms, due_at_ms, min_delay_ms, max_delay_ms) do
+    scheduled_delay_ms = due_at_ms - sent_at_ms
+
+    assert scheduled_delay_ms >= min_delay_ms
+    assert scheduled_delay_ms <= max_delay_ms
   end
 
   defp restore_app_env(key, nil), do: Application.delete_env(:symphony_elixir, key)

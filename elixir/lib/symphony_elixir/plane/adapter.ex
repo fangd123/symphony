@@ -1,0 +1,40 @@
+defmodule SymphonyElixir.Plane.Adapter do
+  @moduledoc """
+  Plane-backed tracker adapter.
+  """
+
+  @behaviour SymphonyElixir.Tracker
+
+  alias SymphonyElixir.Plane.Client
+
+  @spec fetch_candidate_issues() :: {:ok, [term()]} | {:error, term()}
+  def fetch_candidate_issues, do: client_module().fetch_candidate_issues()
+
+  @spec fetch_issues_by_states([String.t()]) :: {:ok, [term()]} | {:error, term()}
+  def fetch_issues_by_states(states), do: client_module().fetch_issues_by_states(states)
+
+  @spec fetch_issue_states_by_ids([String.t()]) :: {:ok, [term()]} | {:error, term()}
+  def fetch_issue_states_by_ids(issue_ids), do: client_module().fetch_issue_states_by_ids(issue_ids)
+
+  @spec create_comment(String.t(), String.t()) :: :ok | {:error, term()}
+  def create_comment(issue_id, body), do: client_module().create_comment(issue_id, body)
+
+  @spec list_comments(String.t()) :: {:ok, [map()]} | {:error, term()}
+  def list_comments(issue_id), do: client_module().list_comments(issue_id)
+
+  @spec update_comment(String.t(), String.t(), String.t()) :: :ok | {:error, term()}
+  def update_comment(issue_id, comment_id, body), do: client_module().update_comment(issue_id, comment_id, body)
+
+  @spec list_links(String.t()) :: {:ok, [map()]} | {:error, term()}
+  def list_links(issue_id), do: client_module().list_links(issue_id)
+
+  @spec create_link(String.t(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def create_link(issue_id, title, url), do: client_module().create_link(issue_id, title, url)
+
+  @spec update_issue_state(String.t(), String.t()) :: :ok | {:error, term()}
+  def update_issue_state(issue_id, state_name), do: client_module().update_issue_state(issue_id, state_name)
+
+  defp client_module do
+    Application.get_env(:symphony_elixir, :plane_client_module, Client)
+  end
+end

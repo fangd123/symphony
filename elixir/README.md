@@ -138,18 +138,44 @@ tracker:
   api_key: $LINEAR_API_KEY
 workspace:
   root: $SYMPHONY_WORKSPACE_ROOT
+  source_repo: $SYMPHONY_SOURCE_REPO
+  source_repos:
+    api: "/srv/api"
+    web: "/srv/web"
+  allow_issue_source_repo_path: false
 hooks:
   after_create: |
-    git clone --depth 1 "$SOURCE_REPO_URL" .
+    git clone --depth 1 "$SYMPHONY_SOURCE_REPO_RESOLVED" .
 codex:
   command: "$CODEX_BIN --config 'model=\"gpt-5.5\"' app-server"
 ```
 
+- `workspace.source_repo` is the default repo cloned for an issue. It can be a local git repo path
+  or a remote git URL.
+- `workspace.source_repos` maps short names to local repo paths. Work items can select one with a
+  description line such as `source_repo: web`.
+- `workspace.allow_issue_source_repo_path` controls whether work items may provide arbitrary local
+  absolute repo paths. Prefer named `source_repos` for shared deployments.
+- Hooks receive `SYMPHONY_SOURCE_REPO_RESOLVED`, which is the validated repo selected for the
+  current issue.
 - If `WORKFLOW.md` is missing or has invalid YAML at startup, Symphony does not boot.
 - If a later reload fails, Symphony keeps running with the last known good workflow and logs the
   reload error until the file is fixed.
 - `server.port` or CLI `--port` enables the optional Phoenix LiveView dashboard and JSON API at
   `/`, `/api/v1/state`, `/api/v1/<issue_identifier>`, and `/api/v1/refresh`.
+
+## Local helper scripts
+
+This repo also includes a single-machine local deployment path:
+
+- [LOCAL_DEPLOYMENT.md](LOCAL_DEPLOYMENT.md)
+- [PLANE_DEMO_WORKFLOW_NOTES.zh-CN.md](PLANE_DEMO_WORKFLOW_NOTES.zh-CN.md)
+- [WORKFLOW.local.md](WORKFLOW.local.md)
+- [WORKFLOW.plane.local.example.md](WORKFLOW.plane.local.example.md)
+- [local/start-local.sh](local/start-local.sh)
+
+The default local workflow uses the `memory` tracker so you can validate the Symphony service and
+dashboard before wiring in a real Linear or Plane project.
 
 ## Web dashboard
 

@@ -49,6 +49,8 @@ defmodule SymphonyElixir.Config.Schema do
       field(:endpoint, :string, default: "https://api.linear.app/graphql")
       field(:api_key, :string)
       field(:project_slug, :string)
+      field(:workspace_slug, :string)
+      field(:project_id, :string)
       field(:assignee, :string)
       field(:active_states, {:array, :string}, default: ["Todo", "In Progress"])
       field(:terminal_states, {:array, :string}, default: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"])
@@ -59,7 +61,17 @@ defmodule SymphonyElixir.Config.Schema do
       schema
       |> cast(
         attrs,
-        [:kind, :endpoint, :api_key, :project_slug, :assignee, :active_states, :terminal_states],
+        [
+          :kind,
+          :endpoint,
+          :api_key,
+          :project_slug,
+          :workspace_slug,
+          :project_id,
+          :assignee,
+          :active_states,
+          :terminal_states
+        ],
         empty_values: []
       )
     end
@@ -87,16 +99,22 @@ defmodule SymphonyElixir.Config.Schema do
     @moduledoc false
     use Ecto.Schema
     import Ecto.Changeset
+    alias SymphonyElixir.Config.Schema
 
     @primary_key false
     embedded_schema do
       field(:root, :string, default: Path.join(System.tmp_dir!(), "symphony_workspaces"))
+      field(:source_repo, :string)
+      field(:source_repos, :map, default: %{})
+      field(:allow_issue_source_repo_path, :boolean, default: false)
     end
 
     @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
     def changeset(schema, attrs) do
       schema
-      |> cast(attrs, [:root], empty_values: [])
+      |> cast(attrs, [:root, :source_repo, :source_repos, :allow_issue_source_repo_path], empty_values: [])
+      |> update_change(:source_repos, &Schema.normalize_source_repos/1)
+      |> Schema.validate_source_repos(:source_repos)
     end
   end
 
@@ -351,6 +369,38 @@ defmodule SymphonyElixir.Config.Schema do
     end)
   end
 
+  @doc false
+  @spec normalize_source_repos(nil | map()) :: map()
+  def normalize_source_repos(nil), do: %{}
+
+  def normalize_source_repos(source_repos) when is_map(source_repos) do
+    Enum.reduce(source_repos, %{}, fn {name, path}, acc ->
+      Map.put(acc, normalize_source_repo_name(name), path)
+    end)
+  end
+
+  @doc false
+  @spec validate_source_repos(Ecto.Changeset.t(), atom()) :: Ecto.Changeset.t()
+  def validate_source_repos(changeset, field) do
+    validate_change(changeset, field, fn ^field, source_repos ->
+      Enum.flat_map(source_repos, fn {name, path} ->
+        cond do
+          name == "" ->
+            [{field, "source repo names must not be blank"}]
+
+          not is_binary(path) ->
+            [{field, "source repo paths must be strings"}]
+
+          String.trim(path) == "" ->
+            [{field, "source repo paths must not be blank"}]
+
+          true ->
+            []
+        end
+      end)
+    end)
+  end
+
   defp changeset(attrs) do
     %__MODULE__{}
     |> cast(attrs, [])
@@ -368,13 +418,15 @@ defmodule SymphonyElixir.Config.Schema do
   defp finalize_settings(settings) do
     tracker = %{
       settings.tracker
-      | api_key: resolve_secret_setting(settings.tracker.api_key, System.get_env("LINEAR_API_KEY")),
+      | api_key: resolve_tracker_api_key(settings.tracker),
         assignee: resolve_secret_setting(settings.tracker.assignee, System.get_env("LINEAR_ASSIGNEE"))
     }
 
     workspace = %{
       settings.workspace
-      | root: resolve_path_value(settings.workspace.root, Path.join(System.tmp_dir!(), "symphony_workspaces"))
+      | root: resolve_path_value(settings.workspace.root, Path.join(System.tmp_dir!(), "symphony_workspaces")),
+        source_repo: resolve_optional_path_value(settings.workspace.source_repo),
+        source_repos: resolve_source_repos(settings.workspace.source_repos)
     }
 
     codex = %{
@@ -401,6 +453,12 @@ defmodule SymphonyElixir.Config.Schema do
   defp normalize_key(value) when is_atom(value), do: Atom.to_string(value)
   defp normalize_key(value), do: to_string(value)
 
+  defp normalize_source_repo_name(value) do
+    value
+    |> to_string()
+    |> String.trim()
+  end
+
   defp drop_nil_values(value) when is_map(value) do
     Enum.reduce(value, %{}, fn {key, nested}, acc ->
       case drop_nil_values(nested) do
@@ -422,6 +480,14 @@ defmodule SymphonyElixir.Config.Schema do
     end
   end
 
+  defp resolve_tracker_api_key(%Tracker{kind: "plane", api_key: api_key}) do
+    resolve_secret_setting(api_key, System.get_env("PLANE_API_KEY"))
+  end
+
+  defp resolve_tracker_api_key(%Tracker{api_key: api_key}) do
+    resolve_secret_setting(api_key, System.get_env("LINEAR_API_KEY"))
+  end
+
   defp resolve_path_value(value, default) when is_binary(value) do
     case normalize_path_token(value) do
       :missing ->
@@ -434,6 +500,24 @@ defmodule SymphonyElixir.Config.Schema do
         path
     end
   end
+
+  defp resolve_optional_path_value(value) when is_binary(value) do
+    case normalize_path_token(value) do
+      :missing -> nil
+      "" -> nil
+      path -> path
+    end
+  end
+
+  defp resolve_optional_path_value(_value), do: nil
+
+  defp resolve_source_repos(source_repos) when is_map(source_repos) do
+    Map.new(source_repos, fn {name, path} -> {name, resolve_optional_path_value(path)} end)
+    |> Enum.reject(fn {_name, path} -> is_nil(path) end)
+    |> Map.new()
+  end
+
+  defp resolve_source_repos(_source_repos), do: %{}
 
   defp resolve_env_value(value, fallback) when is_binary(value) do
     case env_reference_name(value) do

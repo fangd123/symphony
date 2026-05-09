@@ -58,6 +58,18 @@ defmodule SymphonyElixir.Linear.Adapter do
     end
   end
 
+  @spec list_comments(String.t()) :: {:ok, [map()]} | {:error, term()}
+  def list_comments(_issue_id), do: {:error, :unsupported_tracker_operation}
+
+  @spec update_comment(String.t(), String.t(), String.t()) :: :ok | {:error, term()}
+  def update_comment(_issue_id, _comment_id, _body), do: {:error, :unsupported_tracker_operation}
+
+  @spec list_links(String.t()) :: {:ok, [map()]} | {:error, term()}
+  def list_links(_issue_id), do: {:error, :unsupported_tracker_operation}
+
+  @spec create_link(String.t(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def create_link(_issue_id, _title, _url), do: {:error, :unsupported_tracker_operation}
+
   @spec update_issue_state(String.t(), String.t()) :: :ok | {:error, term()}
   def update_issue_state(issue_id, state_name)
       when is_binary(issue_id) and is_binary(state_name) do

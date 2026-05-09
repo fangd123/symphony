@@ -41,6 +41,30 @@ defmodule SymphonyElixir.Tracker.Memory do
     :ok
   end
 
+  @spec list_comments(String.t()) :: {:ok, [map()]} | {:error, term()}
+  def list_comments(issue_id) do
+    send_event({:memory_tracker_list_comments, issue_id})
+    {:ok, []}
+  end
+
+  @spec update_comment(String.t(), String.t(), String.t()) :: :ok | {:error, term()}
+  def update_comment(issue_id, comment_id, body) do
+    send_event({:memory_tracker_update_comment, issue_id, comment_id, body})
+    :ok
+  end
+
+  @spec list_links(String.t()) :: {:ok, [map()]} | {:error, term()}
+  def list_links(issue_id) do
+    send_event({:memory_tracker_list_links, issue_id})
+    {:ok, []}
+  end
+
+  @spec create_link(String.t(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def create_link(issue_id, title, url) do
+    send_event({:memory_tracker_create_link, issue_id, title, url})
+    {:ok, %{"id" => "memory-link", "issue_id" => issue_id, "title" => title, "url" => url}}
+  end
+
   @spec update_issue_state(String.t(), String.t()) :: :ok | {:error, term()}
   def update_issue_state(issue_id, state_name) do
     send_event({:memory_tracker_state_update, issue_id, state_name})

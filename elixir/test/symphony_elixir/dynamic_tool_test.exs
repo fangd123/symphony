@@ -3,10 +3,56 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
   alias SymphonyElixir.Codex.DynamicTool
 
-  test "tool_specs advertises the linear_graphql input contract" do
+  defmodule FakePlaneClient do
+    def request(method, path, opts) do
+      send(recipient(), {:plane_request_called, method, path, opts})
+      {:ok, %{status: 200, body: %{"ok" => true}}}
+    end
+
+    def list_comments(issue_id) do
+      send(recipient(), {:plane_list_comments_called, issue_id})
+      {:ok, [%{"id" => "comment-1", "comment_html" => "<h2>Codex Workpad</h2>"}]}
+    end
+
+    def create_comment(issue_id, body) do
+      send(recipient(), {:plane_create_comment_called, issue_id, body})
+      :ok
+    end
+
+    def update_comment(issue_id, comment_id, body) do
+      send(recipient(), {:plane_update_comment_called, issue_id, comment_id, body})
+      :ok
+    end
+
+    def update_issue_state(issue_id, state_name) do
+      send(recipient(), {:plane_update_issue_state_called, issue_id, state_name})
+      :ok
+    end
+
+    def list_links(issue_id) do
+      send(recipient(), {:plane_list_links_called, issue_id})
+      {:ok, [%{"id" => "link-1", "url" => "https://example.com/pr"}]}
+    end
+
+    def create_link(issue_id, title, url) do
+      send(recipient(), {:plane_create_link_called, issue_id, title, url})
+      {:ok, %{"id" => "link-1", "title" => title, "url" => url}}
+    end
+
+    defp recipient do
+      Process.get({__MODULE__, :recipient})
+    end
+  end
+
+  setup do
+    Process.put({FakePlaneClient, :recipient}, self())
+    :ok
+  end
+
+  test "tool_specs advertises the supported input contracts" do
     assert [
              %{
-               "description" => description,
+               "description" => linear_description,
                "inputSchema" => %{
                  "properties" => %{
                    "query" => _,
@@ -16,10 +62,25 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
                  "type" => "object"
                },
                "name" => "linear_graphql"
+             },
+             %{
+               "description" => plane_description,
+               "inputSchema" => %{
+                 "properties" => %{
+                   "action" => _,
+                   "issue_id" => _,
+                   "method" => _,
+                   "path" => _
+                 },
+                 "required" => ["action"],
+                 "type" => "object"
+               },
+               "name" => "plane_api"
              }
            ] = DynamicTool.tool_specs()
 
-    assert description =~ "Linear"
+    assert linear_description =~ "Linear"
+    assert plane_description =~ "Plane"
   end
 
   test "unsupported tools return a failure payload with the supported tool list" do
@@ -30,7 +91,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     assert Jason.decode!(response["output"]) == %{
              "error" => %{
                "message" => ~s(Unsupported dynamic tool: "not_a_real_tool".),
-               "supportedTools" => ["linear_graphql"]
+               "supportedTools" => ["linear_graphql", "plane_api"]
              }
            }
 
@@ -306,5 +367,145 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
     assert response["success"] == true
     assert response["output"] == ":ok"
+  end
+
+  test "plane_api executes high-level comment, state, and link actions" do
+    list_comments =
+      DynamicTool.execute(
+        "plane_api",
+        %{"action" => "list_comments", "issue_id" => "issue-1"},
+        plane_client: FakePlaneClient
+      )
+
+    assert_received {:plane_list_comments_called, "issue-1"}
+    assert list_comments["success"] == true
+    assert [%{"id" => "comment-1"}] = Jason.decode!(list_comments["output"])
+
+    create_comment =
+      DynamicTool.execute(
+        "plane_api",
+        %{"action" => "create_comment", "issue_id" => "issue-1", "body" => "## Codex Workpad"},
+        plane_client: FakePlaneClient
+      )
+
+    assert_received {:plane_create_comment_called, "issue-1", "## Codex Workpad"}
+    assert create_comment["success"] == true
+    assert Jason.decode!(create_comment["output"]) == %{"success" => true}
+
+    update_comment =
+      DynamicTool.execute(
+        "plane_api",
+        %{
+          "action" => "update_comment",
+          "issue_id" => "issue-1",
+          "comment_id" => "comment-1",
+          "body" => "updated"
+        },
+        plane_client: FakePlaneClient
+      )
+
+    assert_received {:plane_update_comment_called, "issue-1", "comment-1", "updated"}
+    assert update_comment["success"] == true
+
+    update_state =
+      DynamicTool.execute(
+        "plane_api",
+        %{"action" => "update_issue_state", "issue_id" => "issue-1", "state_name" => "Human Review"},
+        plane_client: FakePlaneClient
+      )
+
+    assert_received {:plane_update_issue_state_called, "issue-1", "Human Review"}
+    assert update_state["success"] == true
+
+    list_links =
+      DynamicTool.execute(
+        "plane_api",
+        %{"action" => "list_links", "issue_id" => "issue-1"},
+        plane_client: FakePlaneClient
+      )
+
+    assert_received {:plane_list_links_called, "issue-1"}
+    assert [%{"id" => "link-1"}] = Jason.decode!(list_links["output"])
+
+    create_link =
+      DynamicTool.execute(
+        "plane_api",
+        %{
+          "action" => "create_link",
+          "issue_id" => "issue-1",
+          "title" => "GitHub PR",
+          "url" => "https://example.com/pr"
+        },
+        plane_client: FakePlaneClient
+      )
+
+    assert_received {:plane_create_link_called, "issue-1", "GitHub PR", "https://example.com/pr"}
+    assert %{"id" => "link-1"} = Jason.decode!(create_link["output"])
+  end
+
+  test "plane_api executes generic relative API requests" do
+    response =
+      DynamicTool.execute(
+        "plane_api",
+        %{
+          "action" => "request",
+          "method" => "GET",
+          "path" => "/api/v1/workspaces/workspace/projects/project/work-items/",
+          "query" => %{"per_page" => 5}
+        },
+        plane_client: FakePlaneClient
+      )
+
+    assert_received {:plane_request_called, "GET", "/api/v1/workspaces/workspace/projects/project/work-items/", [query: %{"per_page" => 5}, body: nil]}
+    assert response["success"] == true
+    assert Jason.decode!(response["output"]) == %{"body" => %{"ok" => true}, "status" => 200}
+  end
+
+  test "plane_api validates arguments and formats Plane failures" do
+    missing_action = DynamicTool.execute("plane_api", %{}, plane_client: FakePlaneClient)
+
+    assert missing_action["success"] == false
+
+    assert Jason.decode!(missing_action["output"]) == %{
+             "error" => %{"message" => "`plane_api` requires a non-empty `action` string."}
+           }
+
+    invalid_arguments = DynamicTool.execute("plane_api", "bad", plane_client: FakePlaneClient)
+
+    assert Jason.decode!(invalid_arguments["output"]) == %{
+             "error" => %{"message" => "`plane_api` expects an object with an `action` field."}
+           }
+
+    missing_issue =
+      DynamicTool.execute("plane_api", %{"action" => "list_comments"}, plane_client: FakePlaneClient)
+
+    assert Jason.decode!(missing_issue["output"]) == %{
+             "error" => %{"message" => "`plane_api` requires `issue_id` for this action."}
+           }
+
+    unsupported =
+      DynamicTool.execute("plane_api", %{"action" => "unknown"}, plane_client: FakePlaneClient)
+
+    assert Jason.decode!(unsupported["output"]) == %{
+             "error" => %{"message" => ~s(Unsupported `plane_api` action: "unknown".)}
+           }
+
+    status_error =
+      DynamicTool.execute(
+        "plane_api",
+        %{"action" => "list_comments", "issue_id" => "issue-1"},
+        plane_client: __MODULE__.FailingPlaneClient
+      )
+
+    assert Jason.decode!(status_error["output"]) == %{
+             "error" => %{
+               "message" => "Plane API request failed with HTTP 503.",
+               "status" => 503
+             }
+           }
+  end
+
+  defmodule FailingPlaneClient do
+    def list_comments(_issue_id), do: {:error, {:plane_api_status, 503}}
   end
 end

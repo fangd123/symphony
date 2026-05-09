@@ -5,6 +5,8 @@ defmodule SymphonyElixir.ExtensionsTest do
   import Phoenix.LiveViewTest
 
   alias SymphonyElixir.Linear.Adapter
+  alias SymphonyElixir.Plane.Adapter, as: PlaneAdapter
+  alias SymphonyElixir.Plane.Client, as: PlaneClient
   alias SymphonyElixir.Tracker.Memory
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -36,6 +38,53 @@ defmodule SymphonyElixir.ExtensionsTest do
         _ ->
           Process.get({__MODULE__, :graphql_result})
       end
+    end
+  end
+
+  defmodule FakePlaneClient do
+    def fetch_candidate_issues do
+      send(self(), :plane_fetch_candidate_issues_called)
+      {:ok, [:plane_candidate]}
+    end
+
+    def fetch_issues_by_states(states) do
+      send(self(), {:plane_fetch_issues_by_states_called, states})
+      {:ok, states}
+    end
+
+    def fetch_issue_states_by_ids(issue_ids) do
+      send(self(), {:plane_fetch_issue_states_by_ids_called, issue_ids})
+      {:ok, issue_ids}
+    end
+
+    def create_comment(issue_id, body) do
+      send(self(), {:plane_create_comment_called, issue_id, body})
+      :ok
+    end
+
+    def list_comments(issue_id) do
+      send(self(), {:plane_list_comments_called, issue_id})
+      {:ok, [%{"id" => "comment-1"}]}
+    end
+
+    def update_comment(issue_id, comment_id, body) do
+      send(self(), {:plane_update_comment_called, issue_id, comment_id, body})
+      :ok
+    end
+
+    def list_links(issue_id) do
+      send(self(), {:plane_list_links_called, issue_id})
+      {:ok, [%{"id" => "link-1"}]}
+    end
+
+    def create_link(issue_id, title, url) do
+      send(self(), {:plane_create_link_called, issue_id, title, url})
+      {:ok, %{"id" => "link-1", "title" => title, "url" => url}}
+    end
+
+    def update_issue_state(issue_id, state_name) do
+      send(self(), {:plane_update_issue_state_called, issue_id, state_name})
+      :ok
     end
   end
 
@@ -79,12 +128,19 @@ defmodule SymphonyElixir.ExtensionsTest do
 
   setup do
     linear_client_module = Application.get_env(:symphony_elixir, :linear_client_module)
+    plane_client_module = Application.get_env(:symphony_elixir, :plane_client_module)
 
     on_exit(fn ->
       if is_nil(linear_client_module) do
         Application.delete_env(:symphony_elixir, :linear_client_module)
       else
         Application.put_env(:symphony_elixir, :linear_client_module, linear_client_module)
+      end
+
+      if is_nil(plane_client_module) do
+        Application.delete_env(:symphony_elixir, :plane_client_module)
+      else
+        Application.put_env(:symphony_elixir, :plane_client_module, plane_client_module)
       end
     end)
 
@@ -181,7 +237,7 @@ defmodule SymphonyElixir.ExtensionsTest do
     WorkflowStore.force_reload()
   end
 
-  test "tracker delegates to memory and linear adapters" do
+  test "tracker delegates to memory, linear, and plane adapters" do
     issue = %Issue{id: "issue-1", identifier: "MT-1", state: "In Progress"}
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue, %{id: "ignored"}])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
@@ -193,16 +249,106 @@ defmodule SymphonyElixir.ExtensionsTest do
     assert {:ok, [^issue]} = SymphonyElixir.Tracker.fetch_issues_by_states([" in progress ", 42])
     assert {:ok, [^issue]} = SymphonyElixir.Tracker.fetch_issue_states_by_ids(["issue-1"])
     assert :ok = SymphonyElixir.Tracker.create_comment("issue-1", "comment")
+    assert {:ok, []} = SymphonyElixir.Tracker.list_comments("issue-1")
+    assert :ok = SymphonyElixir.Tracker.update_comment("issue-1", "comment-1", "updated")
+    assert {:ok, []} = SymphonyElixir.Tracker.list_links("issue-1")
+
+    assert {:ok, %{"id" => "memory-link", "issue_id" => "issue-1", "title" => "PR", "url" => "https://example.com/pr"}} =
+             SymphonyElixir.Tracker.create_link("issue-1", "PR", "https://example.com/pr")
+
     assert :ok = SymphonyElixir.Tracker.update_issue_state("issue-1", "Done")
     assert_receive {:memory_tracker_comment, "issue-1", "comment"}
+    assert_receive {:memory_tracker_list_comments, "issue-1"}
+    assert_receive {:memory_tracker_update_comment, "issue-1", "comment-1", "updated"}
+    assert_receive {:memory_tracker_list_links, "issue-1"}
+    assert_receive {:memory_tracker_create_link, "issue-1", "PR", "https://example.com/pr"}
     assert_receive {:memory_tracker_state_update, "issue-1", "Done"}
 
     Application.delete_env(:symphony_elixir, :memory_tracker_recipient)
     assert :ok = Memory.create_comment("issue-1", "quiet")
+    assert {:ok, []} = Memory.list_comments("issue-1")
+    assert :ok = Memory.update_comment("issue-1", "comment-1", "quiet")
+    assert {:ok, []} = Memory.list_links("issue-1")
+    assert {:ok, %{"id" => "memory-link"}} = Memory.create_link("issue-1", "Quiet", "https://example.com")
     assert :ok = Memory.update_issue_state("issue-1", "Quiet")
 
     write_workflow_file!(Workflow.workflow_file_path(), tracker_kind: "linear")
     assert SymphonyElixir.Tracker.adapter() == Adapter
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "plane",
+      tracker_endpoint: "http://localhost:8082",
+      tracker_api_token: "plane-token",
+      tracker_workspace_slug: "workspace",
+      tracker_project_id: "project-id"
+    )
+
+    assert SymphonyElixir.Tracker.adapter() == PlaneAdapter
+  end
+
+  test "plane adapter delegates through configured client module" do
+    Application.put_env(:symphony_elixir, :plane_client_module, FakePlaneClient)
+
+    assert {:ok, [:plane_candidate]} = PlaneAdapter.fetch_candidate_issues()
+    assert_receive :plane_fetch_candidate_issues_called
+
+    assert {:ok, ["Todo"]} = PlaneAdapter.fetch_issues_by_states(["Todo"])
+    assert_receive {:plane_fetch_issues_by_states_called, ["Todo"]}
+
+    assert {:ok, ["issue-1"]} = PlaneAdapter.fetch_issue_states_by_ids(["issue-1"])
+    assert_receive {:plane_fetch_issue_states_by_ids_called, ["issue-1"]}
+
+    assert :ok = PlaneAdapter.create_comment("issue-1", "hello")
+    assert_receive {:plane_create_comment_called, "issue-1", "hello"}
+
+    assert {:ok, [%{"id" => "comment-1"}]} = PlaneAdapter.list_comments("issue-1")
+    assert_receive {:plane_list_comments_called, "issue-1"}
+
+    assert :ok = PlaneAdapter.update_comment("issue-1", "comment-1", "updated")
+    assert_receive {:plane_update_comment_called, "issue-1", "comment-1", "updated"}
+
+    assert {:ok, [%{"id" => "link-1"}]} = PlaneAdapter.list_links("issue-1")
+    assert_receive {:plane_list_links_called, "issue-1"}
+
+    assert {:ok, %{"id" => "link-1"}} = PlaneAdapter.create_link("issue-1", "PR", "https://example.com/pr")
+    assert_receive {:plane_create_link_called, "issue-1", "PR", "https://example.com/pr"}
+
+    assert :ok = PlaneAdapter.update_issue_state("issue-1", "Done")
+    assert_receive {:plane_update_issue_state_called, "issue-1", "Done"}
+  end
+
+  test "plane client normalizes work items and resolves state names" do
+    states = [
+      %{"id" => "state-todo", "name" => "Todo"},
+      %{"id" => "state-done", "name" => "Done"}
+    ]
+
+    item = %{
+      "id" => "issue-id",
+      "sequence_id" => 42,
+      "name" => "Implement local tracker",
+      "description_stripped" => "Description",
+      "priority" => "2",
+      "state_id" => "state-todo",
+      "assignee_ids" => ["assignee-1"],
+      "labels" => [%{"name" => "Agent"}],
+      "created_at" => "2026-05-09T00:00:00Z",
+      "updated_at" => "2026-05-09T01:00:00Z"
+    }
+
+    issue = PlaneClient.normalize_issue_for_test(item, states)
+
+    assert issue.id == "issue-id"
+    assert issue.identifier == "PLANE-42"
+    assert issue.title == "Implement local tracker"
+    assert issue.description == "Description"
+    assert issue.priority == 2
+    assert issue.state == "Todo"
+    assert issue.assignee_id == "assignee-1"
+    assert issue.labels == ["agent"]
+
+    assert PlaneClient.state_ids_for_names_for_test(states, [" todo ", "missing"]) == ["state-todo"]
+    assert PlaneClient.html_comment_for_test("a < b\nnext") == "<p>a &lt; b<br>next</p>"
   end
 
   test "linear adapter delegates reads and validates mutation responses" do
@@ -243,6 +389,11 @@ defmodule SymphonyElixir.ExtensionsTest do
 
     Process.put({FakeLinearClient, :graphql_result}, :unexpected)
     assert {:error, :comment_create_failed} = Adapter.create_comment("issue-1", "odd")
+
+    assert {:error, :unsupported_tracker_operation} = Adapter.list_comments("issue-1")
+    assert {:error, :unsupported_tracker_operation} = Adapter.update_comment("issue-1", "comment-1", "body")
+    assert {:error, :unsupported_tracker_operation} = Adapter.list_links("issue-1")
+    assert {:error, :unsupported_tracker_operation} = Adapter.create_link("issue-1", "PR", "https://example.com/pr")
 
     Process.put(
       {FakeLinearClient, :graphql_results},
