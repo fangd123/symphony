@@ -1043,6 +1043,34 @@ defmodule SymphonyElixir.CoreTest do
     assert prompt =~ "retry attempt #2"
   end
 
+  test "in-repo Plane WORKFLOW renders manual merge gate" do
+    workflow_path = Workflow.workflow_file_path()
+    Workflow.set_workflow_file_path(Path.expand("WORKFLOW.plane.local.md", File.cwd!()))
+
+    issue = %Issue{
+      identifier: "SYM-42",
+      title: "Keep merge approval manual",
+      description: "验证完成后进入 Human Review，不自动合并。",
+      state: "In Progress",
+      url: "http://plane.dev.ai.smm.cn/symphony-local/projects/ai/issues/SYM-42",
+      labels: ["workflow", "plane"]
+    }
+
+    on_exit(fn -> Workflow.set_workflow_file_path(workflow_path) end)
+
+    prompt = PromptBuilder.build_prompt(issue)
+
+    assert prompt =~ "You are working on a Plane work item `SYM-42`"
+    assert prompt =~ "Title: Keep merge approval manual"
+    assert prompt =~ "Current state: In Progress"
+    assert prompt =~ "Never merge, land, or close a PR from `Todo`, `In Progress`, or `Rework`"
+    assert prompt =~ "Completion from those states means prepare the PR/link handoff and move the work item to `Human Review` only"
+    assert prompt =~ "Run the merge/land flow only after a human manually moves the Plane work item into `Merging`"
+    assert prompt =~ "Do not merge or land the PR in this flow"
+    assert prompt =~ "the PR is not merged"
+    assert prompt =~ "Merging requirements, only after a human manually moves the Plane work item to `Merging`"
+  end
+
   test "prompt builder adds continuation guidance for retries" do
     workflow_prompt = "{% if attempt %}Retry #" <> "{{ attempt }}" <> "{% endif %}"
     write_workflow_file!(Workflow.workflow_file_path(), prompt: workflow_prompt)

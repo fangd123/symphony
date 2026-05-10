@@ -109,6 +109,63 @@ defmodule SymphonyElixirWeb.DashboardLive do
         <section class="section-card">
           <div class="section-header">
             <div>
+              <h2 class="section-title">Codex execution timeline</h2>
+              <p class="section-copy">Recent Codex events for active and recently completed issues.</p>
+            </div>
+          </div>
+
+          <%= if codex_timeline_groups(@payload) == [] do %>
+            <p class="empty-state">No Codex events captured yet.</p>
+          <% else %>
+            <div class="timeline-list">
+              <article :for={group <- codex_timeline_groups(@payload)} class="timeline-group">
+                <div class="timeline-group-header">
+                  <div class="issue-stack">
+                    <span class="issue-id"><%= group.issue_identifier %></span>
+                    <a class="issue-link" href={"/api/v1/#{group.issue_identifier}"}>JSON details</a>
+                  </div>
+
+                  <div class="timeline-group-meta">
+                    <span class={state_badge_class(group.status)}>
+                      <%= group.status %>
+                    </span>
+                    <span class="muted numeric">
+                      <%= length(group.events) %> events
+                      <%= if group.completed_at do %>
+                        · completed <span class="mono"><%= group.completed_at %></span>
+                      <% end %>
+                    </span>
+                  </div>
+                </div>
+
+                <ol class="timeline-events">
+                  <li :for={event <- group.events} class="timeline-event">
+                    <time class="timeline-time mono numeric"><%= event.at || "n/a" %></time>
+                    <div class="timeline-event-body">
+                      <span
+                        class="timeline-message"
+                        title={event.message || to_string(event.event || "n/a")}
+                      ><%= event.message || to_string(event.event || "n/a") %></span>
+                      <span class="muted event-meta">
+                        <%= event.event || "n/a" %>
+                        <%= if event.session_id do %>
+                          · <span class="mono numeric"><%= short_session_id(event.session_id) %></span>
+                        <% end %>
+                        <%= if event.turn_count && event.turn_count > 0 do %>
+                          · turn <%= event.turn_count %>
+                        <% end %>
+                      </span>
+                    </div>
+                  </li>
+                </ol>
+              </article>
+            </div>
+          <% end %>
+        </section>
+
+        <section class="section-card">
+          <div class="section-header">
+            <div>
               <h2 class="section-title">Rate limits</h2>
               <p class="section-copy">Latest upstream rate-limit snapshot, when available.</p>
             </div>
@@ -265,6 +322,71 @@ defmodule SymphonyElixirWeb.DashboardLive do
     payload.codex_totals.seconds_running || 0
   end
 
+  defp codex_timeline_groups(payload) do
+    completed_sources =
+      payload
+      |> Map.get(:completed_codex_sessions, [])
+      |> Enum.map(&timeline_source(&1, "completed", false))
+
+    retrying_sources =
+      payload.retrying
+      |> Enum.map(&timeline_source(&1, "retrying", true))
+
+    running_sources =
+      payload.running
+      |> Enum.map(&timeline_source(&1, Map.get(&1, :state) || "running", true))
+
+    (completed_sources ++ retrying_sources ++ running_sources)
+    |> Enum.reject(&is_nil(&1.issue_identifier))
+    |> Enum.reduce(%{}, &merge_timeline_source/2)
+    |> Map.values()
+    |> Enum.reject(&(&1.events == []))
+    |> Enum.sort_by(&timeline_group_sort_key/1)
+  end
+
+  defp timeline_source(entry, status, active?) do
+    %{
+      issue_identifier: Map.get(entry, :issue_identifier),
+      status: status,
+      active?: active?,
+      completed_at: Map.get(entry, :completed_at),
+      events: Map.get(entry, :codex_event_log, [])
+    }
+  end
+
+  defp merge_timeline_source(source, groups) do
+    Map.update(groups, source.issue_identifier, source, fn group ->
+      %{
+        group
+        | status: if(source.active?, do: source.status, else: group.status),
+          active?: group.active? || source.active?,
+          completed_at: source.completed_at || group.completed_at,
+          events: group.events ++ source.events
+      }
+    end)
+  end
+
+  defp timeline_group_sort_key(group) do
+    {if(group.active?, do: 0, else: 1), latest_event_sort_value(group.events)}
+  end
+
+  defp latest_event_sort_value(events) do
+    events
+    |> Enum.map(&Map.get(&1, :at))
+    |> Enum.reject(&is_nil/1)
+    |> Enum.max(fn -> nil end)
+    |> iso8601_desc_sort_value()
+  end
+
+  defp iso8601_desc_sort_value(nil), do: 0
+
+  defp iso8601_desc_sort_value(timestamp) when is_binary(timestamp) do
+    case DateTime.from_iso8601(timestamp) do
+      {:ok, datetime, _offset} -> -DateTime.to_unix(datetime, :second)
+      _ -> 0
+    end
+  end
+
   defp total_runtime_seconds(payload, now) do
     completed_runtime_seconds(payload) +
       Enum.reduce(payload.running, 0, fn entry, total ->
@@ -308,6 +430,16 @@ defmodule SymphonyElixirWeb.DashboardLive do
   end
 
   defp format_int(_value), do: "n/a"
+
+  defp short_session_id(session_id) when is_binary(session_id) do
+    if String.length(session_id) > 18 do
+      "#{String.slice(session_id, 0, 8)}...#{String.slice(session_id, String.length(session_id) - 6, 6)}"
+    else
+      session_id
+    end
+  end
+
+  defp short_session_id(session_id), do: to_string(session_id)
 
   defp state_badge_class(state) do
     base = "state-badge"

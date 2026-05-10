@@ -351,6 +351,26 @@ defmodule SymphonyElixir.ExtensionsTest do
     assert PlaneClient.html_comment_for_test("a < b\nnext") == "<p>a &lt; b<br>next</p>"
   end
 
+  test "plane client renders markdown comment bodies as Plane HTML" do
+    markdown = """
+    ## Codex Workpad
+
+    ### Plan
+    - [x] Inspect `dashboard`
+    - [ ] Update comments
+
+    ```elixir
+    assert 1 < 2
+    ```
+    """
+
+    assert PlaneClient.html_comment_for_test(markdown) ==
+             "<h2>Codex Workpad</h2><h3>Plan</h3>" <>
+               ~s(<ul><li><input type="checkbox" checked="checked" disabled="disabled"> Inspect <code>dashboard</code></li>) <>
+               ~s(<li><input type="checkbox" disabled="disabled"> Update comments</li></ul>) <>
+               "<pre><code>assert 1 &lt; 2</code></pre>"
+  end
+
   test "linear adapter delegates reads and validates mutation responses" do
     Application.put_env(:symphony_elixir, :linear_client_module, FakeLinearClient)
 
@@ -507,6 +527,15 @@ defmodule SymphonyElixir.ExtensionsTest do
                  "last_message" => "rendered",
                  "started_at" => state_payload["running"] |> List.first() |> Map.fetch!("started_at"),
                  "last_event_at" => nil,
+                 "codex_event_log" => [
+                   %{
+                     "at" => "2026-01-02T03:04:05Z",
+                     "event" => "notification",
+                     "message" => "rendered",
+                     "session_id" => "thread-http",
+                     "turn_count" => 7
+                   }
+                 ],
                  "tokens" => %{"input_tokens" => 4, "output_tokens" => 8, "total_tokens" => 12}
                }
              ],
@@ -519,6 +548,32 @@ defmodule SymphonyElixir.ExtensionsTest do
                  "error" => "boom",
                  "worker_host" => nil,
                  "workspace_path" => nil
+               }
+             ],
+             "completed_codex_sessions" => [
+               %{
+                 "issue_id" => "issue-done",
+                 "issue_identifier" => "MT-DONE",
+                 "state" => "Done",
+                 "worker_host" => nil,
+                 "workspace_path" => nil,
+                 "session_id" => "thread-done",
+                 "turn_count" => 3,
+                 "started_at" => state_payload["completed_codex_sessions"] |> List.first() |> Map.fetch!("started_at"),
+                 "completed_at" => state_payload["completed_codex_sessions"] |> List.first() |> Map.fetch!("completed_at"),
+                 "last_event" => "turn_completed",
+                 "last_message" => "回合已完成 (已完成)",
+                 "last_event_at" => "2026-01-02T03:05:05Z",
+                 "codex_event_log" => [
+                   %{
+                     "at" => "2026-01-02T03:05:05Z",
+                     "event" => "turn_completed",
+                     "message" => "回合已完成 (已完成)",
+                     "session_id" => "thread-done",
+                     "turn_count" => 3
+                   }
+                 ],
+                 "tokens" => %{"input_tokens" => 5, "output_tokens" => 6, "total_tokens" => 11}
                }
              ],
              "codex_totals" => %{
@@ -552,14 +607,68 @@ defmodule SymphonyElixir.ExtensionsTest do
                "last_event" => "notification",
                "last_message" => "rendered",
                "last_event_at" => nil,
+               "codex_event_log" => [
+                 %{
+                   "at" => "2026-01-02T03:04:05Z",
+                   "event" => "notification",
+                   "message" => "rendered",
+                   "session_id" => "thread-http",
+                   "turn_count" => 7
+                 }
+               ],
                "tokens" => %{"input_tokens" => 4, "output_tokens" => 8, "total_tokens" => 12}
              },
              "retry" => nil,
-             "logs" => %{"codex_session_logs" => []},
-             "recent_events" => [],
+             "completed_sessions" => [],
+             "logs" => %{
+               "codex_session_logs" => [
+                 %{
+                   "at" => "2026-01-02T03:04:05Z",
+                   "event" => "notification",
+                   "message" => "rendered",
+                   "session_id" => "thread-http",
+                   "turn_count" => 7
+                 }
+               ]
+             },
+             "recent_events" => [
+               %{
+                 "at" => "2026-01-02T03:04:05Z",
+                 "event" => "notification",
+                 "message" => "rendered",
+                 "session_id" => "thread-http",
+                 "turn_count" => 7
+               }
+             ],
              "last_error" => nil,
              "tracked" => %{}
            }
+
+    conn = get(build_conn(), "/api/v1/MT-DONE")
+    completed_issue_payload = json_response(conn, 200)
+
+    assert %{
+             "issue_identifier" => "MT-DONE",
+             "issue_id" => "issue-done",
+             "status" => "completed",
+             "running" => nil,
+             "retry" => nil,
+             "completed_sessions" => [
+               %{
+                 "issue_identifier" => "MT-DONE",
+                 "last_message" => "回合已完成 (已完成)"
+               }
+             ],
+             "logs" => %{
+               "codex_session_logs" => [
+                 %{
+                   "event" => "turn_completed",
+                   "message" => "回合已完成 (已完成)",
+                   "session_id" => "thread-done"
+                 }
+               ]
+             }
+           } = completed_issue_payload
 
     conn = get(build_conn(), "/api/v1/MT-RETRY")
 
@@ -612,6 +721,236 @@ defmodule SymphonyElixir.ExtensionsTest do
                  "message" => "Orchestrator is unavailable"
                }
              }
+  end
+
+  test "phoenix observability api coalesces codex stream deltas into readable events" do
+    orchestrator_name = Module.concat(__MODULE__, :StreamTimelineOrchestrator)
+    event_at = ~U[2026-01-02 03:04:05Z]
+
+    snapshot =
+      static_snapshot()
+      |> Map.put(:running, [
+        %{
+          issue_id: "issue-stream",
+          identifier: "MT-STREAM",
+          state: "In Progress",
+          session_id: "thread-stream",
+          turn_count: 2,
+          codex_app_server_pid: nil,
+          last_codex_message: "agent message content streaming: .",
+          last_codex_timestamp: DateTime.add(event_at, 13, :second),
+          last_codex_event: :notification,
+          codex_event_log: [
+            %{
+              at: event_at,
+              event: :notification,
+              message: "agent message streaming: The",
+              session_id: "thread-stream",
+              turn_count: 2
+            },
+            %{
+              at: DateTime.add(event_at, 1, :second),
+              event: :notification,
+              message: "agent message streaming: Plane",
+              session_id: "thread-stream",
+              turn_count: 2
+            },
+            %{
+              at: DateTime.add(event_at, 2, :second),
+              event: :notification,
+              message: "agent message streaming: item",
+              session_id: "thread-stream",
+              turn_count: 2
+            },
+            %{
+              at: DateTime.add(event_at, 3, :second),
+              event: :notification,
+              message: "agent message streaming: is",
+              session_id: "thread-stream",
+              turn_count: 2
+            },
+            %{
+              at: DateTime.add(event_at, 4, :second),
+              event: :notification,
+              message: "agent message streaming: now",
+              session_id: "thread-stream",
+              turn_count: 2
+            },
+            %{
+              at: DateTime.add(event_at, 5, :second),
+              event: :notification,
+              message: "agent message streaming: in",
+              session_id: "thread-stream",
+              turn_count: 2
+            },
+            %{
+              at: DateTime.add(event_at, 6, :second),
+              event: :notification,
+              message: "agent message streaming: `",
+              session_id: "thread-stream",
+              turn_count: 2
+            },
+            %{
+              at: DateTime.add(event_at, 7, :second),
+              event: :notification,
+              message: "agent message streaming: Human",
+              session_id: "thread-stream",
+              turn_count: 2
+            },
+            %{
+              at: DateTime.add(event_at, 8, :second),
+              event: :notification,
+              message: "agent message streaming: Review",
+              session_id: "thread-stream",
+              turn_count: 2
+            },
+            %{
+              at: DateTime.add(event_at, 9, :second),
+              event: :notification,
+              message: "agent message streaming: `.",
+              session_id: "thread-stream",
+              turn_count: 2
+            },
+            %{
+              at: DateTime.add(event_at, 10, :second),
+              event: :notification,
+              message: "thread token usage updated (in 1, out 2, total 3)",
+              session_id: "thread-stream",
+              turn_count: 2
+            },
+            %{
+              at: DateTime.add(event_at, 11, :second),
+              event: :notification,
+              message: "agent message content streaming: clean",
+              session_id: "thread-stream",
+              turn_count: 2
+            },
+            %{
+              at: DateTime.add(event_at, 12, :second),
+              event: :notification,
+              message: "agent message content streaming: ly",
+              session_id: "thread-stream",
+              turn_count: 2
+            },
+            %{
+              at: DateTime.add(event_at, 13, :second),
+              event: :notification,
+              message: "agent message content streaming: .",
+              session_id: "thread-stream",
+              turn_count: 2
+            }
+          ],
+          codex_input_tokens: 1,
+          codex_output_tokens: 2,
+          codex_total_tokens: 3,
+          started_at: event_at
+        }
+      ])
+      |> Map.put(:completed_codex_sessions, [])
+
+    {:ok, _pid} =
+      StaticOrchestrator.start_link(
+        name: orchestrator_name,
+        snapshot: snapshot
+      )
+
+    start_test_endpoint(orchestrator: orchestrator_name, snapshot_timeout_ms: 50)
+
+    state_payload = json_response(get(build_conn(), "/api/v1/state"), 200)
+    running_entry = state_payload["running"] |> List.first()
+
+    assert running_entry["last_message"] == "助手消息: cleanly."
+
+    assert [
+             %{
+               "message" => "助手消息: The Plane item is now in `Human Review`.",
+               "at" => "2026-01-02T03:04:14Z"
+             },
+             %{"message" => "线程 token 用量已更新 (in 1, out 2, total 3)"},
+             %{
+               "message" => "助手消息: cleanly.",
+               "at" => "2026-01-02T03:04:18Z"
+             }
+           ] = Map.fetch!(running_entry, "codex_event_log")
+
+    conn = get(build_conn(), "/api/v1/MT-STREAM")
+    issue_payload = json_response(conn, 200)
+
+    assert Enum.map(issue_payload["logs"]["codex_session_logs"], & &1["message"]) == [
+             "助手消息: The Plane item is now in `Human Review`.",
+             "线程 token 用量已更新 (in 1, out 2, total 3)",
+             "助手消息: cleanly."
+           ]
+  end
+
+  test "phoenix observability api joins Chinese codex stream deltas without spaces" do
+    orchestrator_name = Module.concat(__MODULE__, :ChineseStreamTimelineOrchestrator)
+    event_at = ~U[2026-01-02 03:04:05Z]
+
+    snapshot =
+      static_snapshot()
+      |> Map.put(:running, [
+        %{
+          issue_id: "issue-chinese-stream",
+          identifier: "MT-ZH",
+          state: "In Progress",
+          session_id: "thread-zh",
+          turn_count: 1,
+          codex_app_server_pid: nil,
+          last_codex_message: "agent message streaming: 了",
+          last_codex_timestamp: DateTime.add(event_at, 3, :second),
+          last_codex_event: :notification,
+          codex_event_log: [
+            %{
+              at: event_at,
+              event: :notification,
+              message: "agent message streaming: 我",
+              session_id: "thread-zh",
+              turn_count: 1
+            },
+            %{
+              at: DateTime.add(event_at, 1, :second),
+              event: :notification,
+              message: "agent message streaming: 已",
+              session_id: "thread-zh",
+              turn_count: 1
+            },
+            %{
+              at: DateTime.add(event_at, 2, :second),
+              event: :notification,
+              message: "agent message streaming: 完成",
+              session_id: "thread-zh",
+              turn_count: 1
+            },
+            %{
+              at: DateTime.add(event_at, 3, :second),
+              event: :notification,
+              message: "agent message streaming: 了",
+              session_id: "thread-zh",
+              turn_count: 1
+            }
+          ],
+          codex_input_tokens: 1,
+          codex_output_tokens: 2,
+          codex_total_tokens: 3,
+          started_at: event_at
+        }
+      ])
+      |> Map.put(:completed_codex_sessions, [])
+
+    {:ok, _pid} =
+      StaticOrchestrator.start_link(
+        name: orchestrator_name,
+        snapshot: snapshot
+      )
+
+    start_test_endpoint(orchestrator: orchestrator_name, snapshot_timeout_ms: 50)
+
+    state_payload = json_response(get(build_conn(), "/api/v1/state"), 200)
+    running_entry = state_payload["running"] |> List.first()
+
+    assert running_entry["last_message"] == "助手消息: 我已完成了"
+    assert [%{"message" => "助手消息: 我已完成了"}] = Map.fetch!(running_entry, "codex_event_log")
   end
 
   test "phoenix observability api preserves snapshot timeout behavior" do
@@ -699,6 +1038,9 @@ defmodule SymphonyElixir.ExtensionsTest do
     assert html =~ "Offline"
     assert html =~ "Copy ID"
     assert html =~ "Codex update"
+    assert html =~ "Codex execution timeline"
+    assert html =~ "MT-DONE"
+    assert html =~ "回合已完成 (已完成)"
     refute html =~ "data-runtime-clock="
     refute html =~ "setInterval(refreshRuntimeClocks"
     refute html =~ "Refresh now"
@@ -732,6 +1074,15 @@ defmodule SymphonyElixir.ExtensionsTest do
           codex_input_tokens: 10,
           codex_output_tokens: 12,
           codex_total_tokens: 22,
+          codex_event_log: [
+            %{
+              at: DateTime.utc_now(),
+              event: :notification,
+              message: "agent message content streaming: structured update",
+              session_id: "thread-http",
+              turn_count: 8
+            }
+          ],
           started_at: DateTime.utc_now()
         }
       ])
@@ -743,7 +1094,7 @@ defmodule SymphonyElixir.ExtensionsTest do
     StatusDashboard.notify_update()
 
     assert_eventually(fn ->
-      render(view) =~ "agent message content streaming: structured update"
+      render(view) =~ "助手消息: structured update"
     end)
   end
 
@@ -835,6 +1186,9 @@ defmodule SymphonyElixir.ExtensionsTest do
   end
 
   defp static_snapshot do
+    running_event_at = ~U[2026-01-02 03:04:05Z]
+    completed_event_at = ~U[2026-01-02 03:05:05Z]
+
     %{
       running: [
         %{
@@ -847,6 +1201,15 @@ defmodule SymphonyElixir.ExtensionsTest do
           last_codex_message: "rendered",
           last_codex_timestamp: nil,
           last_codex_event: :notification,
+          codex_event_log: [
+            %{
+              at: running_event_at,
+              event: :notification,
+              message: "rendered",
+              session_id: "thread-http",
+              turn_count: 7
+            }
+          ],
           codex_input_tokens: 4,
           codex_output_tokens: 8,
           codex_total_tokens: 12,
@@ -860,6 +1223,38 @@ defmodule SymphonyElixir.ExtensionsTest do
           attempt: 2,
           due_in_ms: 2_000,
           error: "boom"
+        }
+      ],
+      completed_codex_sessions: [
+        %{
+          issue_id: "issue-done",
+          identifier: "MT-DONE",
+          state: "Done",
+          worker_host: nil,
+          workspace_path: nil,
+          session_id: "thread-done",
+          turn_count: 3,
+          started_at: DateTime.add(completed_event_at, -60, :second),
+          completed_at: completed_event_at,
+          last_codex_message: %{
+            event: :turn_completed,
+            message: %{"method" => "turn/completed", "params" => %{"turn" => %{"status" => "completed"}}},
+            timestamp: completed_event_at
+          },
+          last_codex_timestamp: completed_event_at,
+          last_codex_event: :turn_completed,
+          codex_event_log: [
+            %{
+              at: completed_event_at,
+              event: :turn_completed,
+              message: "turn completed (completed)",
+              session_id: "thread-done",
+              turn_count: 3
+            }
+          ],
+          codex_input_tokens: 5,
+          codex_output_tokens: 6,
+          codex_total_tokens: 11
         }
       ],
       codex_totals: %{input_tokens: 4, output_tokens: 8, total_tokens: 12, seconds_running: 42.5},

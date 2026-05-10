@@ -12,6 +12,8 @@ defmodule SymphonyElixir.Orchestrator do
 
   @continuation_retry_delay_ms 1_000
   @failure_retry_base_ms 10_000
+  @codex_event_log_limit 50
+  @completed_codex_session_limit 20
   # Slightly above the dashboard render interval so "checking now…" can render.
   @poll_transition_render_delay_ms 20
   @empty_codex_totals %{
@@ -35,6 +37,7 @@ defmodule SymphonyElixir.Orchestrator do
       :tick_token,
       running: %{},
       completed: MapSet.new(),
+      completed_codex_sessions: [],
       claimed: MapSet.new(),
       retry_attempts: %{},
       codex_totals: nil,
@@ -723,6 +726,7 @@ defmodule SymphonyElixir.Orchestrator do
             last_codex_message: nil,
             last_codex_timestamp: nil,
             last_codex_event: nil,
+            codex_event_log: [],
             codex_app_server_pid: nil,
             codex_input_tokens: 0,
             codex_output_tokens: 0,
@@ -1134,6 +1138,7 @@ defmodule SymphonyElixir.Orchestrator do
           last_codex_timestamp: metadata.last_codex_timestamp,
           last_codex_message: metadata.last_codex_message,
           last_codex_event: metadata.last_codex_event,
+          codex_event_log: Map.get(metadata, :codex_event_log, []),
           runtime_seconds: running_seconds(metadata.started_at, now)
         }
       end)
@@ -1156,6 +1161,7 @@ defmodule SymphonyElixir.Orchestrator do
      %{
        running: running,
        retrying: retrying,
+       completed_codex_sessions: Map.get(state, :completed_codex_sessions, []),
        codex_totals: state.codex_totals,
        rate_limits: Map.get(state, :codex_rate_limits),
        polling: %{
@@ -1198,6 +1204,7 @@ defmodule SymphonyElixir.Orchestrator do
         last_codex_message: summarize_codex_update(update),
         session_id: session_id_for_update(running_entry.session_id, update),
         last_codex_event: event,
+        codex_event_log: append_codex_event_log(running_entry, update),
         codex_app_server_pid: codex_app_server_pid_for_update(codex_app_server_pid, update),
         codex_input_tokens: codex_input_tokens + token_delta.input_tokens,
         codex_output_tokens: codex_output_tokens + token_delta.output_tokens,
@@ -1208,6 +1215,30 @@ defmodule SymphonyElixir.Orchestrator do
         turn_count: turn_count_for_update(turn_count, running_entry.session_id, update)
       }),
       token_delta
+    }
+  end
+
+  defp append_codex_event_log(running_entry, update) do
+    running_entry
+    |> Map.get(:codex_event_log, [])
+    |> Kernel.++([codex_event_log_entry(running_entry, update)])
+    |> keep_recent(@codex_event_log_limit)
+  end
+
+  defp codex_event_log_entry(running_entry, %{event: event, timestamp: timestamp} = update) do
+    summarized_update = summarize_codex_update(update)
+
+    %{
+      at: timestamp,
+      event: event,
+      message: StatusDashboard.humanize_codex_message(summarized_update),
+      session_id: session_id_for_update(Map.get(running_entry, :session_id), update),
+      turn_count:
+        turn_count_for_update(
+          Map.get(running_entry, :turn_count, 0),
+          Map.get(running_entry, :session_id),
+          update
+        )
     }
   end
 
@@ -1300,10 +1331,55 @@ defmodule SymphonyElixir.Orchestrator do
         }
       )
 
-    %{state | codex_totals: codex_totals}
+    %{
+      state
+      | codex_totals: codex_totals,
+        completed_codex_sessions: append_completed_codex_session(state, running_entry)
+    }
   end
 
   defp record_session_completion_totals(state, _running_entry), do: state
+
+  defp append_completed_codex_session(%State{} = state, running_entry) when is_map(running_entry) do
+    case Map.get(running_entry, :codex_event_log, []) do
+      [] ->
+        Map.get(state, :completed_codex_sessions, [])
+
+      event_log when is_list(event_log) ->
+        state
+        |> Map.get(:completed_codex_sessions, [])
+        |> Kernel.++([completed_codex_session_entry(running_entry, event_log)])
+        |> keep_recent(@completed_codex_session_limit)
+    end
+  end
+
+  defp completed_codex_session_entry(running_entry, event_log) do
+    %{
+      issue_id: Map.get(Map.get(running_entry, :issue), :id),
+      identifier: Map.get(running_entry, :identifier),
+      state: Map.get(Map.get(running_entry, :issue), :state),
+      worker_host: Map.get(running_entry, :worker_host),
+      workspace_path: Map.get(running_entry, :workspace_path),
+      session_id: Map.get(running_entry, :session_id),
+      turn_count: Map.get(running_entry, :turn_count, 0),
+      started_at: Map.get(running_entry, :started_at),
+      completed_at: DateTime.utc_now(),
+      last_codex_timestamp: Map.get(running_entry, :last_codex_timestamp),
+      last_codex_message: Map.get(running_entry, :last_codex_message),
+      last_codex_event: Map.get(running_entry, :last_codex_event),
+      codex_event_log: event_log,
+      codex_input_tokens: Map.get(running_entry, :codex_input_tokens, 0),
+      codex_output_tokens: Map.get(running_entry, :codex_output_tokens, 0),
+      codex_total_tokens: Map.get(running_entry, :codex_total_tokens, 0)
+    }
+  end
+
+  defp keep_recent(entries, limit) when is_list(entries) and is_integer(limit) and limit > 0 do
+    entries
+    |> Enum.reverse()
+    |> Enum.take(limit)
+    |> Enum.reverse()
+  end
 
   defp refresh_runtime_config(%State{} = state) do
     config = Config.settings!()

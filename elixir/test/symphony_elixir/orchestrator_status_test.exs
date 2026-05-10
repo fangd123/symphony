@@ -94,11 +94,178 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     assert snapshot_entry.turn_count == 1
     assert snapshot_entry.last_codex_timestamp == now
 
+    assert [
+             %{
+               at: ^now,
+               event: :session_started,
+               message: "session started",
+               session_id: "thread-live-turn-live",
+               turn_count: 1
+             },
+             %{
+               at: ^now,
+               event: :notification,
+               message: "some-event",
+               session_id: "thread-live-turn-live",
+               turn_count: 1
+             }
+           ] = snapshot_entry.codex_event_log
+
     assert snapshot_entry.last_codex_message == %{
              event: :notification,
              message: %{method: "some-event"},
              timestamp: now
            }
+  end
+
+  test "orchestrator snapshot keeps only the latest codex event log entries" do
+    issue_id = "issue-event-log-limit"
+
+    issue = %Issue{
+      id: issue_id,
+      identifier: "MT-189",
+      title: "Event log limit test",
+      description: "Trim codex state",
+      state: "In Progress",
+      url: "https://example.org/issues/MT-189"
+    }
+
+    orchestrator_name = Module.concat(__MODULE__, :EventLogLimitOrchestrator)
+    {:ok, pid} = Orchestrator.start_link(name: orchestrator_name)
+
+    on_exit(fn ->
+      if Process.alive?(pid) do
+        Process.exit(pid, :normal)
+      end
+    end)
+
+    initial_state = :sys.get_state(pid)
+    started_at = DateTime.utc_now()
+
+    running_entry = %{
+      pid: self(),
+      ref: make_ref(),
+      identifier: issue.identifier,
+      issue: issue,
+      session_id: nil,
+      turn_count: 0,
+      last_codex_message: nil,
+      last_codex_timestamp: nil,
+      last_codex_event: nil,
+      started_at: started_at
+    }
+
+    :sys.replace_state(pid, fn _ ->
+      initial_state
+      |> Map.put(:running, %{issue_id => running_entry})
+      |> Map.put(:claimed, MapSet.put(initial_state.claimed, issue_id))
+    end)
+
+    for index <- 1..55 do
+      send(
+        pid,
+        {:codex_worker_update, issue_id,
+         %{
+           event: :notification,
+           payload: %{method: "event-#{index}"},
+           timestamp: DateTime.add(started_at, index, :second)
+         }}
+      )
+    end
+
+    snapshot = GenServer.call(pid, :snapshot)
+    assert %{running: [snapshot_entry]} = snapshot
+    assert length(snapshot_entry.codex_event_log) == 50
+    assert hd(snapshot_entry.codex_event_log).message == "event-6"
+    assert List.last(snapshot_entry.codex_event_log).message == "event-55"
+  end
+
+  test "orchestrator snapshot retains completed codex session logs for review" do
+    issue_id = "issue-completed-event-log"
+    process_ref = make_ref()
+    started_at = DateTime.utc_now()
+
+    issue = %Issue{
+      id: issue_id,
+      identifier: "MT-190",
+      title: "Completed event log test",
+      description: "Keep codex state after finish",
+      state: "In Progress",
+      url: "https://example.org/issues/MT-190"
+    }
+
+    orchestrator_name = Module.concat(__MODULE__, :CompletedEventLogOrchestrator)
+    {:ok, pid} = Orchestrator.start_link(name: orchestrator_name)
+
+    on_exit(fn ->
+      if Process.alive?(pid) do
+        Process.exit(pid, :normal)
+      end
+    end)
+
+    initial_state = :sys.get_state(pid)
+
+    running_entry = %{
+      pid: self(),
+      ref: process_ref,
+      identifier: issue.identifier,
+      issue: issue,
+      session_id: nil,
+      turn_count: 0,
+      last_codex_message: nil,
+      last_codex_timestamp: nil,
+      last_codex_event: nil,
+      codex_input_tokens: 0,
+      codex_output_tokens: 0,
+      codex_total_tokens: 0,
+      codex_last_reported_input_tokens: 0,
+      codex_last_reported_output_tokens: 0,
+      codex_last_reported_total_tokens: 0,
+      started_at: started_at
+    }
+
+    :sys.replace_state(pid, fn _ ->
+      initial_state
+      |> Map.put(:running, %{issue_id => running_entry})
+      |> Map.put(:claimed, MapSet.put(initial_state.claimed, issue_id))
+    end)
+
+    send(
+      pid,
+      {:codex_worker_update, issue_id,
+       %{
+         event: :session_started,
+         session_id: "thread-completed",
+         timestamp: started_at
+       }}
+    )
+
+    send(
+      pid,
+      {:codex_worker_update, issue_id,
+       %{
+         event: :turn_completed,
+         payload: %{"method" => "turn/completed", "params" => %{"turn" => %{"status" => "completed"}}},
+         timestamp: DateTime.add(started_at, 1, :second)
+       }}
+    )
+
+    send(pid, {:DOWN, process_ref, :process, self(), :normal})
+
+    snapshot = GenServer.call(pid, :snapshot)
+    assert snapshot.running == []
+
+    assert [
+             %{
+               issue_id: ^issue_id,
+               identifier: "MT-190",
+               session_id: "thread-completed",
+               turn_count: 1,
+               codex_event_log: event_log
+             }
+           ] = snapshot.completed_codex_sessions
+
+    assert Enum.map(event_log, & &1.message) == ["session started", "turn completed (completed)"]
   end
 
   test "orchestrator snapshot tracks codex thread totals and app-server pid" do

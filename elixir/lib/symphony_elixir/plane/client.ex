@@ -602,13 +602,150 @@ defmodule SymphonyElixir.Plane.Client do
   defp normalize_request_body(_body), do: {:error, :invalid_plane_api_body}
 
   defp html_comment(body) do
-    escaped =
+    normalized_body =
       body
-      |> Phoenix.HTML.html_escape()
-      |> Phoenix.HTML.safe_to_string()
-      |> String.replace("\n", "<br>")
+      |> String.replace("\r\n", "\n")
+      |> String.replace("\r", "\n")
 
-    "<p>#{escaped}</p>"
+    if String.trim(normalized_body) == "" do
+      "<p></p>"
+    else
+      normalized_body
+      |> String.split("\n", trim: false)
+      |> markdown_blocks_to_html()
+    end
+  end
+
+  defp markdown_blocks_to_html(lines) do
+    lines
+    |> render_markdown_blocks([], [])
+    |> Enum.reverse()
+    |> Enum.join()
+  end
+
+  defp render_markdown_blocks([], paragraph, html) do
+    flush_paragraph(paragraph, html)
+  end
+
+  defp render_markdown_blocks([line | rest], paragraph, html) do
+    cond do
+      code_fence?(line) ->
+        {code_lines, remaining_lines} = collect_code_block(rest, [])
+
+        render_markdown_blocks(
+          remaining_lines,
+          [],
+          [code_block_html(code_lines) | flush_paragraph(paragraph, html)]
+        )
+
+      heading_line?(line) ->
+        render_markdown_blocks(rest, [], [heading_html(line) | flush_paragraph(paragraph, html)])
+
+      list_item_line?(line) ->
+        {items, remaining_lines} = collect_list_items([line | rest], [])
+        render_markdown_blocks(remaining_lines, [], [list_html(items) | flush_paragraph(paragraph, html)])
+
+      String.trim(line) == "" ->
+        render_markdown_blocks(rest, [], flush_paragraph(paragraph, html))
+
+      true ->
+        render_markdown_blocks(rest, [line | paragraph], html)
+    end
+  end
+
+  defp flush_paragraph([], html), do: html
+
+  defp flush_paragraph(lines, html) do
+    paragraph =
+      lines
+      |> Enum.reverse()
+      |> Enum.map(&inline_markdown_html/1)
+      |> Enum.join("<br>")
+
+    ["<p>#{paragraph}</p>" | html]
+  end
+
+  defp code_fence?(line), do: Regex.match?(~r/^\s*```/, line)
+
+  defp collect_code_block([], acc), do: {Enum.reverse(acc), []}
+
+  defp collect_code_block([line | rest], acc) do
+    if code_fence?(line) do
+      {Enum.reverse(acc), rest}
+    else
+      collect_code_block(rest, [line | acc])
+    end
+  end
+
+  defp code_block_html(lines) do
+    "<pre><code>#{escape_html(Enum.join(lines, "\n"))}</code></pre>"
+  end
+
+  defp heading_line?(line), do: Regex.match?(~r/^\s{0,3}\#{1,6}\s+.+$/, line)
+
+  defp heading_html(line) do
+    [markers, text] =
+      Regex.run(~r/^\s{0,3}(\#{1,6})\s+(.+?)\s*\#*\s*$/, line, capture: :all_but_first)
+
+    level = String.length(markers)
+    "<h#{level}>#{inline_markdown_html(text)}</h#{level}>"
+  end
+
+  defp list_item_line?(line), do: Regex.match?(~r/^\s*-\s+.+$/, line)
+
+  defp collect_list_items([], acc), do: {Enum.reverse(acc), []}
+
+  defp collect_list_items([line | rest], acc) do
+    if list_item_line?(line) do
+      [item] = Regex.run(~r/^\s*-\s+(.+)$/, line, capture: :all_but_first)
+      collect_list_items(rest, [item | acc])
+    else
+      {Enum.reverse(acc), [line | rest]}
+    end
+  end
+
+  defp list_html(items) do
+    list_items =
+      items
+      |> Enum.map(&list_item_html/1)
+      |> Enum.join()
+
+    "<ul>#{list_items}</ul>"
+  end
+
+  defp list_item_html(item) do
+    case Regex.run(~r/^\[( |x|X)\]\s+(.+)$/, item, capture: :all_but_first) do
+      [" ", text] ->
+        ~s(<li><input type="checkbox" disabled="disabled"> #{inline_markdown_html(text)}</li>)
+
+      [_checked, text] ->
+        ~s(<li><input type="checkbox" checked="checked" disabled="disabled"> #{inline_markdown_html(text)}</li>)
+
+      nil ->
+        "<li>#{inline_markdown_html(item)}</li>"
+    end
+  end
+
+  defp inline_markdown_html(text) do
+    parts = String.split(text, "`", trim: false)
+
+    if rem(length(parts), 2) == 1 do
+      parts
+      |> Enum.with_index()
+      |> Enum.map(fn
+        {part, index} when rem(index, 2) == 1 -> "<code>#{escape_html(part)}</code>"
+        {part, _index} -> escape_html(part)
+      end)
+      |> Enum.join()
+    else
+      escape_html(text)
+    end
+  end
+
+  defp escape_html(value) do
+    value
+    |> Phoenix.HTML.html_escape()
+    |> Phoenix.HTML.safe_to_string()
   end
 
   defp log_status_error(message, response) do
