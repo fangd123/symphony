@@ -26,6 +26,9 @@ defmodule SymphonyElixir.MixProject do
           SymphonyElixir.StatusDashboard,
           SymphonyElixir.LogFile,
           SymphonyElixir.Workspace,
+          SymphonyElixir.Mirror.Ingest,
+          SymphonyElixir.Mirror.WorkpadWriter,
+          SymphonyElixir.Mirror.Supervisor,
           SymphonyElixirWeb.DashboardLive,
           SymphonyElixirWeb.Endpoint,
           SymphonyElixirWeb.ErrorHTML,
@@ -41,7 +44,8 @@ defmodule SymphonyElixir.MixProject do
       ],
       test_ignore_filters: [
         "test/support/snapshot_support.exs",
-        "test/support/test_support.exs"
+        "test/support/test_support.exs",
+        "test/support/fake_mirror_gateway.exs"
       ],
       dialyzer: [
         plt_add_apps: [:mix]
