@@ -308,16 +308,20 @@ defmodule SymphonyElixir.Config.Schema do
     use Ecto.Schema
     import Ecto.Changeset
 
+    alias SymphonyElixir.Config.Schema.MirrorProject
+
     @primary_key false
     embedded_schema do
       field(:enabled, :boolean, default: false)
       field(:socket_path, :string)
       field(:flush_interval_ms, :integer)
+      field(:plane_endpoint, :string)
+      field(:plane_api_key, :string)
+      field(:live_session_state, :string, default: "In Progress")
+      field(:live_session_done_state, :string, default: "Done")
       field(:fallback_plane_workspace_slug, :string)
       field(:fallback_plane_project_id, :string)
-      embeds_many(:projects, SymphonyElixir.Config.Schema.MirrorProject,
-        on_replace: :delete
-      )
+      embeds_many(:projects, MirrorProject, on_replace: :delete)
     end
 
     @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
@@ -325,10 +329,20 @@ defmodule SymphonyElixir.Config.Schema do
       schema
       |> cast(
         attrs,
-        [:enabled, :socket_path, :flush_interval_ms, :fallback_plane_workspace_slug, :fallback_plane_project_id],
+        [
+          :enabled,
+          :socket_path,
+          :flush_interval_ms,
+          :plane_endpoint,
+          :plane_api_key,
+          :live_session_state,
+          :live_session_done_state,
+          :fallback_plane_workspace_slug,
+          :fallback_plane_project_id
+        ],
         empty_values: []
       )
-      |> cast_embed(:projects, with: &SymphonyElixir.Config.Schema.MirrorProject.changeset/2)
+      |> cast_embed(:projects, with: &MirrorProject.changeset/2)
       |> validate_number(:flush_interval_ms, greater_than: 0)
       |> validate_fallback()
     end

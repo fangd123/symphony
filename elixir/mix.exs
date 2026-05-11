@@ -29,6 +29,9 @@ defmodule SymphonyElixir.MixProject do
           SymphonyElixir.Mirror.Ingest,
           SymphonyElixir.Mirror.WorkpadWriter,
           SymphonyElixir.Mirror.Supervisor,
+          SymphonyElixir.Mirror.PlaneGateway,
+          SymphonyElixir.Mirror.PlaneHttp,
+          SymphonyElixir.Mirror.PlaneHttp.Req,
           SymphonyElixirWeb.DashboardLive,
           SymphonyElixirWeb.Endpoint,
           SymphonyElixirWeb.ErrorHTML,
@@ -45,7 +48,8 @@ defmodule SymphonyElixir.MixProject do
       test_ignore_filters: [
         "test/support/snapshot_support.exs",
         "test/support/test_support.exs",
-        "test/support/fake_mirror_gateway.exs"
+        "test/support/fake_mirror_gateway.exs",
+        "test/support/fake_plane_http.exs"
       ],
       dialyzer: [
         plt_add_apps: [:mix]
