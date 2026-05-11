@@ -279,6 +279,81 @@ defmodule SymphonyElixir.Config.Schema do
     end
   end
 
+  defmodule MirrorProject do
+    @moduledoc false
+    use Ecto.Schema
+    import Ecto.Changeset
+
+    @primary_key false
+    embedded_schema do
+      field(:path, :string)
+      field(:plane_workspace_slug, :string)
+      field(:plane_project_id, :string)
+      field(:label, :string)
+    end
+
+    @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
+    def changeset(schema, attrs) do
+      schema
+      |> cast(attrs, [:path, :plane_workspace_slug, :plane_project_id, :label], empty_values: [])
+      |> validate_required([:path, :plane_workspace_slug, :plane_project_id])
+      |> update_change(:path, &expand_and_trim/1)
+    end
+
+    defp expand_and_trim(path) when is_binary(path), do: path |> String.trim() |> Path.expand()
+  end
+
+  defmodule Mirror do
+    @moduledoc false
+    use Ecto.Schema
+    import Ecto.Changeset
+
+    @primary_key false
+    embedded_schema do
+      field(:enabled, :boolean, default: false)
+      field(:socket_path, :string)
+      field(:flush_interval_ms, :integer)
+      field(:fallback_plane_workspace_slug, :string)
+      field(:fallback_plane_project_id, :string)
+      embeds_many(:projects, SymphonyElixir.Config.Schema.MirrorProject,
+        on_replace: :delete
+      )
+    end
+
+    @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
+    def changeset(schema, attrs) do
+      schema
+      |> cast(
+        attrs,
+        [:enabled, :socket_path, :flush_interval_ms, :fallback_plane_workspace_slug, :fallback_plane_project_id],
+        empty_values: []
+      )
+      |> cast_embed(:projects, with: &SymphonyElixir.Config.Schema.MirrorProject.changeset/2)
+      |> validate_number(:flush_interval_ms, greater_than: 0)
+      |> validate_fallback()
+    end
+
+    defp validate_fallback(changeset) do
+      slug = get_field(changeset, :fallback_plane_workspace_slug)
+      project = get_field(changeset, :fallback_plane_project_id)
+
+      cond do
+        is_nil(slug) and is_nil(project) ->
+          changeset
+
+        is_binary(slug) and is_binary(project) ->
+          changeset
+
+        true ->
+          add_error(
+            changeset,
+            :fallback_plane_project_id,
+            "fallback requires both fallback_plane_workspace_slug and fallback_plane_project_id"
+          )
+      end
+    end
+  end
+
   embedded_schema do
     embeds_one(:tracker, Tracker, on_replace: :update, defaults_to_struct: true)
     embeds_one(:polling, Polling, on_replace: :update, defaults_to_struct: true)
@@ -289,6 +364,7 @@ defmodule SymphonyElixir.Config.Schema do
     embeds_one(:hooks, Hooks, on_replace: :update, defaults_to_struct: true)
     embeds_one(:observability, Observability, on_replace: :update, defaults_to_struct: true)
     embeds_one(:server, Server, on_replace: :update, defaults_to_struct: true)
+    embeds_one(:mirror, Mirror, on_replace: :update, defaults_to_struct: true)
   end
 
   @spec parse(map()) :: {:ok, %__MODULE__{}} | {:error, {:invalid_workflow_config, String.t()}}
@@ -413,6 +489,7 @@ defmodule SymphonyElixir.Config.Schema do
     |> cast_embed(:hooks, with: &Hooks.changeset/2)
     |> cast_embed(:observability, with: &Observability.changeset/2)
     |> cast_embed(:server, with: &Server.changeset/2)
+    |> cast_embed(:mirror, with: &Mirror.changeset/2)
   end
 
   defp finalize_settings(settings) do
@@ -627,7 +704,13 @@ defmodule SymphonyElixir.Config.Schema do
   end
 
   defp flatten_errors(errors, prefix) when is_list(errors) do
-    Enum.map(errors, &(prefix <> " " <> &1))
+    Enum.flat_map(errors, fn item ->
+      if is_map(item) do
+        flatten_errors(item, prefix)
+      else
+        [prefix <> " " <> item]
+      end
+    end)
   end
 
   defp translate_error({message, options}) do

@@ -54,6 +54,44 @@ Codex supports two layers:
 | `SYMPHONY_MIRROR_DEBUG` | When set to any truthy value, the probe writes diagnostic lines to stderr instead of silently dropping events. |
 | `SYMPHONY_ISSUE` or `SYMPHONY_ISSUE_ID` | Optional explicit binding. When set, every event emitted from the session carries an `issue_hint` pointing at that issue identifier. Handy for `export SYMPHONY_ISSUE=FOO-12` before opening a session on a known ticket. |
 
+## Routing sessions to Plane projects
+
+Add a `mirror` block to your `WORKFLOW.md` front matter. Each entry maps a
+local repository path to a Plane project. The Ingest uses longest-prefix match
+on the session's `cwd` to pick the right one:
+
+```yaml
+mirror:
+  enabled: true
+  socket_path: ~/.symphony/mirror.sock
+  flush_interval_ms: 15000
+  projects:
+    - path: /home/ubuntu/ai_projects/ai_manager
+      plane_workspace_slug: your-ws
+      plane_project_id: "00000000-0000-0000-0000-000000000001"
+      label: ai_manager
+    - path: /home/ubuntu/code/foo
+      plane_workspace_slug: your-ws
+      plane_project_id: "00000000-0000-0000-0000-000000000002"
+      label: foo
+  # Optional: catches sessions whose cwd is not under any configured path.
+  # Omit to drop unmatched sessions instead.
+  fallback_plane_workspace_slug: your-ws
+  fallback_plane_project_id: "00000000-0000-0000-0000-0000000000ff"
+```
+
+Notes:
+
+- `path` is expanded at parse time, so `~/code/foo` and absolute paths are both
+  fine. Longest prefix wins; `/home/ubuntu/ai_manager` will *not* match a cwd
+  of `/home/ubuntu/ai_manager2/...` because the match requires a directory
+  separator boundary.
+- The `fallback_*` fields must be set together, or not at all. When both are
+  set, unmatched cwds land in that project labelled `fallback`. When unset,
+  unmatched sessions are silently dropped.
+- `enabled: false` (or omitting the block entirely) keeps mirror off, with no
+  listener and no configuration impact on the rest of Symphony.
+
 ## What goes into each event
 
 The probe emits the mirror event schema documented in
